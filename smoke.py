@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""Lightweight smoke ASCII art with fortune and embedded text"""
+import random
+import math
+import subprocess
+import shutil
+from datetime import datetime
+
+# Smoke characters and colors
+DENSITY_CHARS = " .·:░▒▓█"
+SMOKE_GRADIENT = [
+    "\033[38;5;236m",
+    "\033[38;5;238m",
+    "\033[38;5;240m",
+    "\033[38;5;242m",
+    "\033[38;5;244m",
+    "\033[38;5;246m",
+    "\033[38;5;248m",
+    "\033[38;5;250m",
+]
+RESET = "\033[0m"
+
+FORTUNES = [
+    "The best time to plant a tree was 20 years ago. The second best time is now.",
+    "Code is like humor. When you have to explain it, it's bad.",
+    "First, solve the problem. Then, write the code.",
+    "Simplicity is the soul of efficiency.",
+    "Make it work, make it right, make it fast.",
+    "The only way to go fast, is to go well.",
+    "Clean code always looks like it was written by someone who cares.",
+    "Any fool can write code that a computer can understand. Good programmers write code that humans can understand.",
+    "Programs must be written for people to read, and only incidentally for machines to execute.",
+    "The art of programming is the art of organizing complexity.",
+]
+
+class PerlinNoise:
+    """Simplified Perlin noise generator"""
+    def __init__(self, seed=None):
+        if seed:
+            random.seed(seed)
+        self.permutation = list(range(256))
+        random.shuffle(self.permutation)
+        self.permutation *= 2
+
+    def fade(self, t):
+        return t * t * t * (t * (t * 6 - 15) + 10)
+
+    def lerp(self, t, a, b):
+        return a + t * (b - a)
+
+    def grad(self, hash_val, x, y):
+        h = hash_val & 3
+        u = x if h < 2 else y
+        v = y if h < 2 else x
+        return (u if (h & 1) == 0 else -u) + (v if (h & 2) == 0 else -v)
+
+    def noise(self, x, y):
+        X = int(x) & 255
+        Y = int(y) & 255
+        x -= int(x)
+        y -= int(y)
+        u = self.fade(x)
+        v = self.fade(y)
+        a = self.permutation[X] + Y
+        b = self.permutation[X + 1] + Y
+        return self.lerp(v,
+            self.lerp(u, self.grad(self.permutation[a], x, y),
+                         self.grad(self.permutation[b], x - 1, y)),
+            self.lerp(u, self.grad(self.permutation[a + 1], x, y - 1),
+                         self.grad(self.permutation[b + 1], x - 1, y - 1)))
+
+def create_text_mask(text, width, height, text_height=3, y_offset=0, x_offset=0):
+    """Create a boolean mask and character map for where text should appear (using regular UTF-8 text)"""
+    text_width = len(text)
+
+    # Center the text
+    start_y = max(0, min(height - text_height, (height - text_height) // 2 + y_offset))
+    start_x = max(0, min(width - text_width, (width - text_width) // 2 + x_offset))
+
+    mask = [[False for _ in range(width)] for _ in range(height)]
+    chars = [[' ' for _ in range(width)] for _ in range(height)]
+
+    # Repeat text on multiple rows for better visibility
+    for row_offset in range(text_height):
+        y = start_y + row_offset
+        if 0 <= y < height:
+            for col_idx, char in enumerate(text):
+                x = start_x + col_idx
+                if 0 <= x < width:
+                    mask[y][x] = True
+                    chars[y][x] = char
+
+    return mask, chars
+
+def generate_smoke(width=80, height=20, seed=None, text=None, text_height=3, y_offset=0, x_offset=0):
+    """Generate smoke field with optional embedded text"""
+    noise = PerlinNoise(seed)
+
+    def turbulence(x, y):
+        value = 0
+        scale = 0.02
+        amplitude = 1.0
+        for _ in range(3):
+            value += amplitude * noise.noise(x * scale, y * scale)
+            scale *= 2
+            amplitude *= 0.5
+        return value
+
+    # Create text mask and chars if text is provided
+    text_mask = None
+    text_chars = None
+    if text:
+        text_mask, text_chars = create_text_mask(text, width, height, text_height, y_offset, x_offset)
+
+    field = []
+    for y in range(height):
+        row = []
+        for x in range(width):
+            # Check if this position should show text
+            if text_mask and text_mask[y][x]:
+                # Make text bright (high density)
+                density = 0.8
+            else:
+                # Generate smoke
+                flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
+                flow_x = x + turbulence(x * 0.3, y * 0.5) * 15
+                angle = turbulence(x * 0.1, y * 0.1) * math.pi * 2
+                swirl_x = flow_x + math.cos(angle) * 5
+                swirl_y = flow_y + math.sin(angle) * 5
+                density = turbulence(swirl_x, swirl_y)
+                density *= (1.0 - (y / height) * 0.7)
+            row.append(density)
+        field.append(row)
+
+    # Return field and text data for rendering
+    text_data = None
+    if text:
+        text_data = {'mask': text_mask, 'chars': text_chars}
+    return field, text_data
+
+def render_smoke(field, text_data=None):
+    """Render smoke field with colors and optional text overlay"""
+    output = []
+    for y, row in enumerate(field):
+        line = ""
+        for x, value in enumerate(row):
+            normalized = max(0, min(1, (value + 1) / 2))
+            color_idx = int(normalized * (len(SMOKE_GRADIENT) - 1))
+            char_idx = int(normalized * (len(DENSITY_CHARS) - 1))
+
+            # Check if we should render text at this position
+            if text_data and text_data['mask'][y][x]:
+                # Render the actual text character
+                char = text_data['chars'][y][x]
+                line += f"{SMOKE_GRADIENT[color_idx]}{char}"
+            else:
+                line += f"{SMOKE_GRADIENT[color_idx]}{DENSITY_CHARS[char_idx]}"
+        line += RESET
+        output.append(line)
+    return "\n".join(output)
+
+def get_terminal_width():
+    """Get terminal width, default to 80 if unable to detect"""
+    try:
+        return shutil.get_terminal_size().columns
+    except:
+        return 80
+
+def generate_ascii_art(text, font=None):
+    """Generate ASCII art using figlet or toilet"""
+    # Try figlet first
+    figlet_cmd = shutil.which('figlet')
+    if figlet_cmd:
+        try:
+            cmd = [figlet_cmd]
+            if font:
+                cmd.extend(['-f', font])
+            cmd.append(text)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                return result.stdout.rstrip('\n').split('\n')
+        except (subprocess.TimeoutExpired, subprocess.SubprocessError):
+            pass
+
+    # Try toilet as fallback
+    toilet_cmd = shutil.which('toilet')
+    if toilet_cmd:
+        try:
+            cmd = [toilet_cmd]
+            if font:
+                cmd.extend(['-f', font])
+            cmd.append(text)
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                return result.stdout.rstrip('\n').split('\n')
+        except (subprocess.TimeoutExpired, subprocess.SubprocessError):
+            pass
+
+    # Fallback to regular text
+    return [text]
+
+def create_multiline_text_mask(text_lines, width, height, y_offset=0, x_offset=0):
+    """Create a boolean mask and character map for multi-line text (like ASCII art)"""
+    if not text_lines:
+        text_lines = ['']
+
+    text_height = len(text_lines)
+    text_width = max(len(line) for line in text_lines) if text_lines else 0
+
+    # Center the text
+    start_y = max(0, min(height - text_height, (height - text_height) // 2 + y_offset))
+    start_x = max(0, min(width - text_width, (width - text_width) // 2 + x_offset))
+
+    mask = [[False for _ in range(width)] for _ in range(height)]
+    chars = [[' ' for _ in range(width)] for _ in range(height)]
+
+    # Place each line of the ASCII art
+    for row_idx, line in enumerate(text_lines):
+        y = start_y + row_idx
+        if 0 <= y < height:
+            for col_idx, char in enumerate(line):
+                x = start_x + col_idx
+                if 0 <= x < width and char not in (' ', '\t'):
+                    mask[y][x] = True
+                    chars[y][x] = char
+
+    return mask, chars
+
+def main():
+    import argparse
+    import textwrap
+
+    parser = argparse.ArgumentParser(description='Generate smoke ASCII art with embedded text')
+    parser.add_argument('text', nargs='?', help='Custom text to display')
+    parser.add_argument('--text-height', type=int, default=3, help='Height in rows for regular text (default: 3)')
+    parser.add_argument('--block-time', nargs='?', const='standard', metavar='FONT',
+                        help='Use block letters for time with optional font (e.g., small, banner, slant). Default: standard')
+    parser.add_argument('--block-fortune', nargs='?', const='standard', metavar='FONT',
+                        help='Use block letters for fortune with optional font (e.g., small, banner, slant). Default: standard')
+    parser.add_argument('--smoke-above', type=int, default=2, help='Lines of smoke above text (default: 2)')
+    parser.add_argument('--smoke-below', type=int, default=2, help='Lines of smoke below text (default: 2)')
+    parser.add_argument('--smoke-between', type=int, default=2, help='Lines of smoke between time and fortune (default: 2)')
+
+    args = parser.parse_args()
+
+    # Get terminal width
+    term_width = get_terminal_width()
+
+    # Custom text mode
+    if args.text:
+        height = 20
+
+        # Generate ASCII art if requested (for custom text, always use block if specified)
+        if args.block_time or args.block_fortune:  # Use block for custom text if either flag is set
+            # Use whichever block font was specified
+            font = args.block_time if args.block_time else args.block_fortune
+            text_lines = generate_ascii_art(args.text, font)
+            # Generate smoke with multi-line text
+            seed = random.randint(0, 1000000)
+
+            # Calculate height needed
+            text_height = len(text_lines)
+            height = max(height, text_height + 4)
+
+            # Create mask for ASCII art
+            noise = PerlinNoise(seed)
+            def turbulence(x, y):
+                value = 0
+                scale = 0.02
+                amplitude = 1.0
+                for _ in range(3):
+                    value += amplitude * noise.noise(x * scale, y * scale)
+                    scale *= 2
+                    amplitude *= 0.5
+                return value
+
+            text_mask, text_chars = create_multiline_text_mask(text_lines, term_width, height, y_offset=0, x_offset=0)
+
+            # Generate smoke field
+            field = []
+            for y in range(height):
+                row = []
+                for x in range(term_width):
+                    if text_mask[y][x]:
+                        density = 0.8
+                    else:
+                        flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
+                        flow_x = x + turbulence(x * 0.3, y * 0.5) * 15
+                        angle = turbulence(x * 0.1, y * 0.1) * math.pi * 2
+                        swirl_x = flow_x + math.cos(angle) * 5
+                        swirl_y = flow_y + math.sin(angle) * 5
+                        density = turbulence(swirl_x, swirl_y)
+                        density *= (1.0 - (y / height) * 0.7)
+                    row.append(density)
+                field.append(row)
+
+            text_data = {'mask': text_mask, 'chars': text_chars}
+            print(render_smoke(field, text_data))
+        else:
+            # Use regular text
+            seed = random.randint(0, 1000000)
+            field, text_data = generate_smoke(width=term_width, height=height, seed=seed,
+                                             text=args.text, text_height=args.text_height)
+            print(render_smoke(field, text_data))
+        print()
+    else:
+        # Default MOTD mode: show time with fortune below
+        now = datetime.now().strftime("%H:%M:%S")
+        fortune = random.choice(FORTUNES)
+
+        # Generate time text (block or regular)
+        if args.block_time:
+            time_lines = generate_ascii_art(now, args.block_time)
+        else:
+            time_lines = [now]  # Single line
+
+        # Generate fortune text (block or regular)
+        if args.block_fortune:
+            # For block fortune, don't wrap - let figlet handle it
+            fortune_lines = generate_ascii_art(fortune, args.block_fortune)
+        else:
+            # For regular fortune, wrap to fit
+            max_fortune_width = min(60, term_width - 10)
+            if len(fortune) > max_fortune_width:
+                fortune_lines = textwrap.wrap(fortune, width=max_fortune_width)
+            else:
+                fortune_lines = [fortune]
+
+        # Calculate dimensions with user-specified spacing
+        time_height = len(time_lines)
+        fortune_height = len(fortune_lines)
+        spacing = args.smoke_between
+        smoke_height = args.smoke_above + time_height + spacing + fortune_height + args.smoke_below
+
+        # Generate smoke
+        seed = random.randint(0, 1000000)
+        noise = PerlinNoise(seed)
+
+        def turbulence(x, y):
+            value = 0
+            scale = 0.02
+            amplitude = 1.0
+            for _ in range(3):
+                value += amplitude * noise.noise(x * scale, y * scale)
+                scale *= 2
+                amplitude *= 0.5
+            return value
+
+        # Create combined mask and chars for time and fortune
+        combined_mask = [[False for _ in range(term_width)] for _ in range(smoke_height)]
+        combined_chars = [[' ' for _ in range(term_width)] for _ in range(smoke_height)]
+
+        # Add time mask - position relative to smoke_above
+        time_y_offset = args.smoke_above - (smoke_height // 2)
+        time_mask, time_chars = create_multiline_text_mask(time_lines, term_width, smoke_height,
+                                                           y_offset=time_y_offset, x_offset=0)
+        for y in range(smoke_height):
+            for x in range(term_width):
+                if time_mask[y][x]:
+                    combined_mask[y][x] = True
+                    combined_chars[y][x] = time_chars[y][x]
+
+        # Add fortune mask - position after time with spacing
+        fortune_y_offset = time_y_offset + time_height + spacing
+        fortune_mask, fortune_chars = create_multiline_text_mask(fortune_lines, term_width, smoke_height,
+                                                                 y_offset=fortune_y_offset, x_offset=0)
+        for y in range(smoke_height):
+            for x in range(term_width):
+                if fortune_mask[y][x]:
+                    combined_mask[y][x] = True
+                    combined_chars[y][x] = fortune_chars[y][x]
+
+        # Generate smoke field
+        field = []
+        for y in range(smoke_height):
+            row = []
+            for x in range(term_width):
+                if combined_mask[y][x]:
+                    density = 0.8
+                else:
+                    flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
+                    flow_x = x + turbulence(x * 0.3, y * 0.5) * 15
+                    angle = turbulence(x * 0.1, y * 0.1) * math.pi * 2
+                    swirl_x = flow_x + math.cos(angle) * 5
+                    swirl_y = flow_y + math.sin(angle) * 5
+                    density = turbulence(swirl_x, swirl_y)
+                    density *= (1.0 - (y / smoke_height) * 0.7)
+                row.append(density)
+            field.append(row)
+
+        # Render
+        text_data = {'mask': combined_mask, 'chars': combined_chars}
+        print(render_smoke(field, text_data))
+        print()
+
+if __name__ == "__main__":
+    main()
