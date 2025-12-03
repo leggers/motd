@@ -5,6 +5,7 @@ import math
 import subprocess
 import shutil
 import platform
+import os
 from datetime import datetime
 
 # Smoke characters and colors
@@ -22,6 +23,7 @@ SMOKE_GRADIENT = [
 # Text colors: white foreground on black background
 WHITE_ON_BLACK = "\033[97m\033[40m"
 BLACK_BG = "\033[40m"
+YELLOW = "\033[93m"
 RESET = "\033[0m"
 
 FORTUNES = [
@@ -167,7 +169,47 @@ def render_smoke(field, text_data=None):
                 line += f"{BLACK_BG}{SMOKE_GRADIENT[color_idx]}{DENSITY_CHARS[char_idx]}"
         line += RESET
         output.append(line)
-    return "\n".join(output)
+    return output
+
+def add_system_stats_sidebar(smoke_lines, stats):
+    """Add system stats to the right side of smoke output"""
+    if not stats:
+        return "\n".join(smoke_lines)
+
+    term_width = get_terminal_width()
+
+    # Calculate stats panel width (label + bar + percentage)
+    stats_width = 40  # Adjust based on content
+    smoke_width = len(smoke_lines[0]) if smoke_lines else 0
+
+    # Use ANSI escape codes to strip colors when measuring
+    import re
+    ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
+    smoke_width_visible = len(ansi_escape.sub('', smoke_lines[0])) if smoke_lines else 0
+
+    # Check if we have room for stats
+    if term_width < smoke_width_visible + stats_width + 5:
+        # Not enough room, put stats below
+        result = smoke_lines + [''] + [f"  {label:12s} {value}" for label, value in stats]
+        return "\n".join(result)
+
+    # Add padding and stats on the right
+    result = []
+    padding = 3
+
+    for i, line in enumerate(smoke_lines):
+        # Calculate visible width (without ANSI codes)
+        visible_width = len(ansi_escape.sub('', line))
+        spaces_needed = smoke_width_visible - visible_width + padding
+
+        if i < len(stats):
+            label, value = stats[i]
+            stat_line = f"{label:12s} {value}"
+            result.append(f"{line}{' ' * spaces_needed}{stat_line}")
+        else:
+            result.append(line)
+
+    return "\n".join(result)
 
 def get_terminal_width():
     """Get terminal width, default to 80 if unable to detect"""
@@ -241,6 +283,84 @@ def get_system_info():
         pass
 
     return info
+
+def create_bar_graph(percentage, width=20):
+    """Create a simple bar graph from percentage (0-100)"""
+    filled = int((percentage / 100) * width)
+    empty = width - filled
+    bar = "█" * filled + "░" * empty
+    return f"{bar} {percentage:5.1f}%"
+
+def get_system_stats():
+    """Get system statistics for display"""
+    stats = []
+
+    # CPU Load
+    try:
+        load1, load5, load15 = os.getloadavg()
+        cpu_count = os.cpu_count() or 1
+        load_percent = (load1 / cpu_count) * 100
+        stats.append(("CPU Load", create_bar_graph(min(load_percent, 100), 15)))
+    except:
+        pass
+
+    # Memory usage
+    try:
+        with open('/proc/meminfo', 'r') as f:
+            meminfo = {}
+            for line in f:
+                parts = line.split(':')
+                if len(parts) == 2:
+                    key = parts[0].strip()
+                    value = int(parts[1].strip().split()[0])
+                    meminfo[key] = value
+
+        total = meminfo.get('MemTotal', 0)
+        available = meminfo.get('MemAvailable', 0)
+        used = total - available
+        mem_percent = (used / total * 100) if total > 0 else 0
+        stats.append(("Memory", create_bar_graph(mem_percent, 15)))
+    except:
+        pass
+
+    # Disk usage
+    try:
+        result = subprocess.run(['df', '-h', '/'], capture_output=True, text=True, timeout=2)
+        if result.returncode == 0:
+            lines = result.stdout.strip().split('\n')
+            if len(lines) >= 2:
+                parts = lines[1].split()
+                if len(parts) >= 5:
+                    disk_percent = float(parts[4].rstrip('%'))
+                    stats.append(("Disk /", create_bar_graph(disk_percent, 15)))
+    except:
+        pass
+
+    # Temperature
+    try:
+        temp_files = [
+            '/sys/class/thermal/thermal_zone0/temp',
+            '/sys/class/hwmon/hwmon0/temp1_input',
+            '/sys/class/hwmon/hwmon1/temp1_input',
+        ]
+
+        for temp_file in temp_files:
+            try:
+                with open(temp_file, 'r') as f:
+                    temp = int(f.read().strip()) / 1000
+                    temp_percent = min((temp / 100) * 100, 100)
+                    stats.append(("Temp", f"{temp:5.1f}°C"))
+                    break
+            except:
+                continue
+    except:
+        pass
+
+    return stats
+
+def check_reboot_required():
+    """Check if system reboot is required"""
+    return os.path.exists('/var/run/reboot-required')
 
 def generate_ascii_art(text, font=None):
     """Generate ASCII art using figlet or toilet"""
@@ -378,13 +498,17 @@ def main():
                 field.append(row)
 
             text_data = {'mask': text_mask, 'chars': text_chars}
-            print(render_smoke(field, text_data))
+            smoke_lines = render_smoke(field, text_data)
+            sys_stats = get_system_stats()
+            print(add_system_stats_sidebar(smoke_lines, sys_stats))
         else:
             # Use regular text
             seed = random.randint(0, 1000000)
             field, text_data = generate_smoke(width=term_width, height=height, seed=seed,
                                              text=args.text, text_height=args.text_height)
-            print(render_smoke(field, text_data))
+            smoke_lines = render_smoke(field, text_data)
+            sys_stats = get_system_stats()
+            print(add_system_stats_sidebar(smoke_lines, sys_stats))
         print()
 
         # Display system information
@@ -392,6 +516,11 @@ def main():
         if sys_info:
             for line in sys_info:
                 print(line)
+
+        # Check for reboot required
+        if check_reboot_required():
+            print()
+            print(f"{YELLOW}⚠️  SYSTEM REBOOT REQUIRED  ⚠️{RESET}")
     else:
         # Default MOTD mode: show time with fortune below
         now = datetime.now().strftime("%H:%M:%S")
@@ -481,9 +610,11 @@ def main():
                 row.append(density)
             field.append(row)
 
-        # Render
+        # Render with system stats on the right
         text_data = {'mask': combined_mask, 'chars': combined_chars}
-        print(render_smoke(field, text_data))
+        smoke_lines = render_smoke(field, text_data)
+        sys_stats = get_system_stats()
+        print(add_system_stats_sidebar(smoke_lines, sys_stats))
         print()
 
         # Display system information
@@ -491,6 +622,11 @@ def main():
         if sys_info:
             for line in sys_info:
                 print(line)
+
+        # Check for reboot required
+        if check_reboot_required():
+            print()
+            print(f"{YELLOW}⚠️  SYSTEM REBOOT REQUIRED  ⚠️{RESET}")
 
 if __name__ == "__main__":
     main()
