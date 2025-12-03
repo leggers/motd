@@ -4,6 +4,7 @@ import random
 import math
 import subprocess
 import shutil
+import platform
 from datetime import datetime
 
 # Smoke characters and colors
@@ -18,6 +19,9 @@ SMOKE_GRADIENT = [
     "\033[38;5;248m",
     "\033[38;5;250m",
 ]
+# Text colors: white foreground on black background
+WHITE_ON_BLACK = "\033[97m\033[40m"
+BLACK_BG = "\033[40m"
 RESET = "\033[0m"
 
 FORTUNES = [
@@ -80,15 +84,21 @@ def create_text_mask(text, width, height, text_height=3, y_offset=0, x_offset=0)
     mask = [[False for _ in range(width)] for _ in range(height)]
     chars = [[' ' for _ in range(width)] for _ in range(height)]
 
-    # Repeat text on multiple rows for better visibility
-    for row_offset in range(text_height):
-        y = start_y + row_offset
-        if 0 <= y < height:
-            for col_idx, char in enumerate(text):
-                x = start_x + col_idx
-                if 0 <= x < width:
-                    mask[y][x] = True
-                    chars[y][x] = char
+    # Create a box cutout for the entire text area
+    end_y = min(height, start_y + text_height)
+    end_x = min(width, start_x + text_width)
+
+    for y in range(start_y, end_y):
+        for x in range(start_x, end_x):
+            mask[y][x] = True
+
+    # Place text characters in the middle row
+    middle_row = start_y + text_height // 2
+    if 0 <= middle_row < height:
+        for col_idx, char in enumerate(text):
+            x = start_x + col_idx
+            if 0 <= x < width:
+                chars[middle_row][x] = char
 
     return mask, chars
 
@@ -118,8 +128,8 @@ def generate_smoke(width=80, height=20, seed=None, text=None, text_height=3, y_o
         for x in range(width):
             # Check if this position should show text
             if text_mask and text_mask[y][x]:
-                # Make text bright (high density)
-                density = 0.8
+                # Black out text areas
+                density = -1.0
             else:
                 # Generate smoke
                 flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
@@ -150,11 +160,11 @@ def render_smoke(field, text_data=None):
 
             # Check if we should render text at this position
             if text_data and text_data['mask'][y][x]:
-                # Render the actual text character
+                # Render the actual text character in white on black background
                 char = text_data['chars'][y][x]
-                line += f"{SMOKE_GRADIENT[color_idx]}{char}"
+                line += f"{WHITE_ON_BLACK}{char}"
             else:
-                line += f"{SMOKE_GRADIENT[color_idx]}{DENSITY_CHARS[char_idx]}"
+                line += f"{BLACK_BG}{SMOKE_GRADIENT[color_idx]}{DENSITY_CHARS[char_idx]}"
         line += RESET
         output.append(line)
     return "\n".join(output)
@@ -165,6 +175,72 @@ def get_terminal_width():
         return shutil.get_terminal_size().columns
     except:
         return 80
+
+def get_system_info():
+    """Get system information including packages needing updates"""
+    info = []
+
+    # Get OS version
+    try:
+        with open('/etc/os-release', 'r') as f:
+            os_data = {}
+            for line in f:
+                if '=' in line:
+                    key, value = line.strip().split('=', 1)
+                    os_data[key] = value.strip('"')
+
+            if 'PRETTY_NAME' in os_data:
+                info.append(f"OS: {os_data['PRETTY_NAME']}")
+            elif 'NAME' in os_data and 'VERSION' in os_data:
+                info.append(f"OS: {os_data['NAME']} {os_data['VERSION']}")
+    except:
+        # Fallback to platform module
+        info.append(f"OS: {platform.system()} {platform.release()}")
+
+    # Get kernel version
+    try:
+        info.append(f"Kernel: {platform.release()}")
+    except:
+        pass
+
+    # Get packages needing updates (apt-based systems)
+    try:
+        # Check if apt is available
+        if shutil.which('apt'):
+            result = subprocess.run(
+                ['apt', 'list', '--upgradable'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if result.returncode == 0:
+                # Count lines minus the header
+                lines = result.stdout.strip().split('\n')
+                upgradable = len([l for l in lines if l and not l.startswith('Listing')])
+                if upgradable > 0:
+                    info.append(f"{WHITE_ON_BLACK}Packages needing updates: {upgradable}{RESET}")
+                else:
+                    info.append("Packages: All up to date")
+    except:
+        pass
+
+    # Check for security updates (Ubuntu/Debian)
+    try:
+        if shutil.which('apt'):
+            result = subprocess.run(
+                ['apt', 'list', '--upgradable'],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if result.returncode == 0:
+                security_updates = len([l for l in result.stdout.split('\n') if 'security' in l.lower()])
+                if security_updates > 0:
+                    info.append(f"{WHITE_ON_BLACK}Security updates available: {security_updates}{RESET}")
+    except:
+        pass
+
+    return info
 
 def generate_ascii_art(text, font=None):
     """Generate ASCII art using figlet or toilet"""
@@ -214,14 +290,21 @@ def create_multiline_text_mask(text_lines, width, height, y_offset=0, x_offset=0
     mask = [[False for _ in range(width)] for _ in range(height)]
     chars = [[' ' for _ in range(width)] for _ in range(height)]
 
+    # Create a box cutout for the entire text area
+    end_y = min(height, start_y + text_height)
+    end_x = min(width, start_x + text_width)
+
+    for y in range(start_y, end_y):
+        for x in range(start_x, end_x):
+            mask[y][x] = True
+
     # Place each line of the ASCII art
     for row_idx, line in enumerate(text_lines):
         y = start_y + row_idx
         if 0 <= y < height:
             for col_idx, char in enumerate(line):
                 x = start_x + col_idx
-                if 0 <= x < width and char not in (' ', '\t'):
-                    mask[y][x] = True
+                if 0 <= x < width:
                     chars[y][x] = char
 
     return mask, chars
@@ -282,7 +365,7 @@ def main():
                 row = []
                 for x in range(term_width):
                     if text_mask[y][x]:
-                        density = 0.8
+                        density = -1.0  # Black out text areas
                     else:
                         flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
                         flow_x = x + turbulence(x * 0.3, y * 0.5) * 15
@@ -303,6 +386,12 @@ def main():
                                              text=args.text, text_height=args.text_height)
             print(render_smoke(field, text_data))
         print()
+
+        # Display system information
+        sys_info = get_system_info()
+        if sys_info:
+            for line in sys_info:
+                print(line)
     else:
         # Default MOTD mode: show time with fortune below
         now = datetime.now().strftime("%H:%M:%S")
@@ -350,8 +439,11 @@ def main():
         combined_mask = [[False for _ in range(term_width)] for _ in range(smoke_height)]
         combined_chars = [[' ' for _ in range(term_width)] for _ in range(smoke_height)]
 
-        # Add time mask - position relative to smoke_above
-        time_y_offset = args.smoke_above - (smoke_height // 2)
+        # Add time mask - position at smoke_above
+        # Offset calculation: we want start_y = args.smoke_above
+        # create_multiline_text_mask uses: start_y = (height - text_height) // 2 + y_offset
+        # So: args.smoke_above = (smoke_height - time_height) // 2 + time_y_offset
+        time_y_offset = args.smoke_above - (smoke_height - time_height) // 2
         time_mask, time_chars = create_multiline_text_mask(time_lines, term_width, smoke_height,
                                                            y_offset=time_y_offset, x_offset=0)
         for y in range(smoke_height):
@@ -361,7 +453,8 @@ def main():
                     combined_chars[y][x] = time_chars[y][x]
 
         # Add fortune mask - position after time with spacing
-        fortune_y_offset = time_y_offset + time_height + spacing
+        # Fortune should start at: args.smoke_above + time_height + spacing
+        fortune_y_offset = args.smoke_above + time_height + spacing - (smoke_height - fortune_height) // 2
         fortune_mask, fortune_chars = create_multiline_text_mask(fortune_lines, term_width, smoke_height,
                                                                  y_offset=fortune_y_offset, x_offset=0)
         for y in range(smoke_height):
@@ -376,7 +469,7 @@ def main():
             row = []
             for x in range(term_width):
                 if combined_mask[y][x]:
-                    density = 0.8
+                    density = -1.0  # Black out text areas
                 else:
                     flow_y = y + turbulence(x * 0.5, y * 0.3) * 10
                     flow_x = x + turbulence(x * 0.3, y * 0.5) * 15
@@ -392,6 +485,12 @@ def main():
         text_data = {'mask': combined_mask, 'chars': combined_chars}
         print(render_smoke(field, text_data))
         print()
+
+        # Display system information
+        sys_info = get_system_info()
+        if sys_info:
+            for line in sys_info:
+                print(line)
 
 if __name__ == "__main__":
     main()
